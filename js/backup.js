@@ -55,17 +55,16 @@ export async function downloadBackup(opts) {
   return saveJson(`ivie-backup-${new Date().toISOString().slice(0, 10)}.json`, await exportData(opts));
 }
 
-// 导出一个会话的聊天记录：每条消息只有四个字段——time（ISO 时间）、role（user / assistant）、text（当前正文）、thinking（思考摘要）。
-// 不含工具调用及其结果、编辑前的原文、唤醒事件与唤醒日志、图片、用量等其他数据。既没有正文也没有思考摘要的记录（如只有工具调用的）不导出。
+// 导出一个会话的聊天记录：每条消息只有三个字段——time（ISO 时间）、role（user / assistant）、text（当前正文）。
+// 不含思考摘要、工具调用及其结果、编辑前的原文、唤醒事件与唤醒日志、图片、用量等其他数据。没有正文的记录（只有思考摘要、工具调用、图片或表情的）不导出。
+// 只读取，不改动任何聊天数据。
 export async function exportConversation(convId) {
   const out = [];
   for (const r of await db.convMessages(convId)) {
     if (r.toolResult || (r.role !== 'user' && r.role !== 'assistant')) continue;
-    const blocks = (r.content || []).filter(Boolean);
-    const text = blocks.filter((x) => x.type === 'text').map((x) => x.text || '').join('').trim();
-    const thinking = blocks.filter((x) => x.type === 'thinking' && x.thinking).map((x) => x.thinking).join('\n\n').trim();
-    if (!text && !thinking) continue;
-    out.push({ time: new Date(r.ts).toISOString(), role: r.role, text, thinking });
+    const text = (r.content || []).filter((x) => x && x.type === 'text').map((x) => x.text || '').join('').trim();
+    if (!text) continue;
+    out.push({ time: new Date(r.ts).toISOString(), role: r.role, text });
   }
   return out;
 }

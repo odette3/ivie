@@ -2216,7 +2216,7 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     await p7.waitForTimeout(100);
     ok('键盘弹出 / 收起时：原本在底部就保持最新消息可见，否则位置不动；思考摘要默认展开、可折叠');
 
-    // 多选删除：长按进入；正文、模型发的表情、思考摘要、工具调用、我发的消息都可以单独勾选；确认后从数据库里删掉
+    // 多选删除：点消息 →「多选」进入（长按留给系统选字）；正文、模型发的表情、思考摘要、工具调用、我发的消息都可以单独勾选；确认后从数据库里删掉
     const dump7 = () => p7.evaluate(async () => {
       const { db } = await import('./js/db.js');
       const conv = (await db.all('conversations'))[0];
@@ -2234,52 +2234,49 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     const memId = /:(.+)\]$/.exec(memRec.blocks.find((b) => /^\[save_memory:/.test(b)))[1];
     assert.ok(before7.some((r) => r.tool && r.blocks.includes(`[result:${stickerId}]`)) && before7.some((r) => r.tool && r.blocks.includes(`[result:${memId}]`)));
     const unit7 = (id, sel) => top7().locator(`[data-id="${id}"] ${sel}`).first();
-    // 模型发的表情：点一下仍是工具详情（原来没有删除入口）；长按进入多选并勾上它
     const stickerEl = unit7(stickerRec.id, '[data-unit^="u:"]');
-    await stickerEl.scrollIntoViewIfNeeded();
-    await p7.waitForTimeout(150);
-    const box7 = await stickerEl.boundingBox();
-    // 用真实的触摸事件长按（iOS 上就是这条路）：按住期间列表不可选字；不到半秒就进入多选；松手不产生点击
     const cdp7 = await ctx7.newCDPSession(p7);
     const touch7 = (type, x, y) => cdp7.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
     const css7 = (sel) => p7.evaluate((q) => { const st = getComputedStyle(document.querySelector(q)); return st.webkitUserSelect || st.userSelect; }, sel);
-    assert.notEqual(await css7('.room .bubble-model'), 'none', '平时消息文字可以正常选');
-    // 轻点一下、按住后移开（滚动）都不进入多选
-    await top7().locator('.bubble-user').last().scrollIntoViewIfNeeded();
-    await p7.waitForTimeout(150);
-    const firstBubble = await top7().locator('.bubble-user').last().boundingBox();
-    await touch7('touchStart', firstBubble.x + 10, firstBubble.y + 10);
-    await p7.waitForTimeout(100);
-    assert.equal(await css7('.room .bubble-model'), 'none', '手指按着的时候不让系统选字');
-    await touch7('touchMove', firstBubble.x + 10, firstBubble.y - 30);
-    await p7.waitForTimeout(450);
-    await touch7('touchEnd');
-    assert.equal(await top7().locator('.messages.selecting, .messages.pressing').count(), 0);
-    assert.notEqual(await css7('.room .bubble-model'), 'none');
-    await stickerEl.scrollIntoViewIfNeeded();
-    await p7.waitForTimeout(150);
-    const at7 = await stickerEl.boundingBox();
-    await touch7('touchStart', at7.x + at7.width / 2, at7.y + at7.height / 2);
-    await p7.waitForTimeout(450);
-    assert.equal(await top7().locator('.messages.selecting').count(), 1, '按住不到半秒就进入多选，先于系统的长按选字');
-    await p7.waitForTimeout(400);
-    await touch7('touchEnd');
-    await top7().locator('.messages.selecting').waitFor();
-    assert.equal(await css7('.room .bubble-model'), 'none', '多选期间不可选字');
-    assert.equal(await p7.evaluate(() => getComputedStyle(document.querySelector('.room .bubble-model')).webkitTouchCallout ?? 'n/a') !== 'default', true);
-    // 多选期间出现的选区会被立刻清掉；长按菜单（contextmenu）不弹
-    assert.equal(await p7.evaluate(async () => {
+    const selectable7 = () => p7.evaluate(async () => {
       const el = document.querySelector('.room .bubble-model');
+      const started = el.dispatchEvent(new Event('selectstart', { bubbles: true, cancelable: true }));
+      const menu = el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
       const r = document.createRange(); r.selectNodeContents(el);
       getSelection().removeAllRanges(); getSelection().addRange(r);
       await new Promise((f) => setTimeout(f, 80));
-      return String(getSelection());
-    }), '');
-    assert.equal(await p7.evaluate(() => !document.querySelector('.room .bubble-model').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))), true);
-    await p7.waitForTimeout(100);
-    assert.equal(await p7.locator('.overlay.show').count(), 0, '长按之后松手不再弹出工具详情');
-    assert.ok(await stickerEl.evaluate((el) => el.classList.contains('picked')));
+      const text = String(getSelection()); getSelection().removeAllRanges();
+      return { started, menu, kept: !!text };
+    });
+    // 长按不进入多选：留给系统原生的选字和复制。按住期间和之后，文字都可选，长按菜单不被拦
+    const keepEl = unit7(keepRec.id, '.bubble');
+    await keepEl.scrollIntoViewIfNeeded();
+    await p7.waitForTimeout(150);
+    const at7 = await keepEl.boundingBox();
+    await touch7('touchStart', at7.x + at7.width / 2, at7.y + at7.height / 2);
+    await p7.waitForTimeout(450);
+    assert.notEqual(await css7('.room .bubble-model'), 'none', '按住时文字仍然可选');
+    await p7.waitForTimeout(450);
+    await touch7('touchEnd');
+    await p7.waitForTimeout(150);
+    assert.equal(await top7().locator('.messages.selecting').count(), 0, '长按不进入多选');
+    assert.equal(await top7().locator('.select-bar').count(), 0);
+    assert.deepEqual(await selectable7(), { started: true, menu: true, kept: true }, '平时不拦系统的选字、长按菜单');
+    while (await p7.locator('.overlay.show').count()) { await p7.locator('.overlay.show .sheet-cancel, .overlay.show .btn').first().click(); await p7.waitForTimeout(250); }
+    // 只从「点消息 → 多选」进入，点的那一条先勾上
+    await keepEl.click();
+    await p7.locator('.overlay.show .sheet-item').getByText('多选', { exact: true }).click();
+    await top7().locator('.messages.selecting').waitFor();
+    assert.ok(await keepEl.evaluate((el) => el.classList.contains('picked')));
+    // 多选期间不可选字，出现的选区会被立刻清掉，长按菜单不弹
+    assert.equal(await css7('.room .bubble-model'), 'none', '多选期间不可选字');
+    assert.deepEqual(await selectable7(), { started: false, menu: false, kept: false });
     assert.equal(await top7().locator('.select-count').textContent(), '已选 1 项');
+    // 模型发的表情（原来没有删除入口）：多选里点一下就勾上，不弹工具详情
+    await stickerEl.tap();
+    assert.equal(await p7.locator('.overlay.show').count(), 0);
+    assert.ok(await stickerEl.evaluate((el) => el.classList.contains('picked')));
+    assert.equal(await top7().locator('.select-count').textContent(), '已选 2 项');
     assert.ok(!(await top7().locator('.composer:not(.select-bar)').isVisible()), '多选时输入区收起');
     // 逐项勾选：思考摘要（不会被折叠）、工具调用（不弹详情）、我发的消息、一段正文；再点一次取消勾选
     const thinkEl = unit7(thinkRec.id, 'details.thinking');
@@ -2287,7 +2284,6 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     assert.ok(await thinkEl.evaluate((el) => el.open && el.classList.contains('picked')));
     await unit7(memRec.id, `[data-unit="u:${memId}"]`).click();
     await unit7(userRec.id, '[data-unit]').tap();
-    await unit7(keepRec.id, '.bubble').tap();
     assert.equal(await top7().locator('.select-count').textContent(), '已选 5 项');
     await unit7(keepRec.id, '.bubble').click();
     assert.equal(await top7().locator('.select-count').textContent(), '已选 4 项');
@@ -2316,23 +2312,16 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     assert.equal(await top7().locator(`[data-id="${stickerRec.id}"], [data-id="${userRec.id}"], [data-unit="u:${memId}"]`).count(), 0);
     assert.equal(await unit7(thinkRec.id, 'details.thinking').count(), 0);
     assert.ok(await top7().locator('.composer-input').isVisible());
-    // 点消息 →「多选」也能进入；取消后不删任何东西
+    // 再进一次；取消后不删任何东西
     await unit7(keepRec.id, '.bubble').click();
     await p7.locator('.overlay.show .sheet-item').getByText('多选', { exact: true }).click();
     await top7().locator('.messages.selecting').waitFor();
     assert.equal(await top7().locator('.select-count').textContent(), '已选 1 项');
     await top7().locator('.select-bar .btn', { hasText: '取消' }).tap();
     assert.equal(await top7().locator('.messages.selecting').count(), 0);
-    // 退出后恢复正常的文字交互：可以选字，选区不再被清掉，点击照常弹出菜单
+    // 退出后恢复正常的文字交互
     assert.notEqual(await css7('.room .bubble-model'), 'none');
-    assert.notEqual(await p7.evaluate(async () => {
-      const el = document.querySelector('.room .bubble-model');
-      const r = document.createRange(); r.selectNodeContents(el);
-      getSelection().removeAllRanges(); getSelection().addRange(r);
-      await new Promise((f) => setTimeout(f, 80));
-      const t = String(getSelection()); getSelection().removeAllRanges(); return t;
-    }), '');
-    assert.deepEqual(await dump7(), after7);
+    assert.deepEqual(await selectable7(), { started: true, menu: true, kept: true });
     // 之后的请求里工具调用和结果仍然一一对应（没有落单的结果）
     await clearReqs();
     await send7('删完之后');
@@ -2340,7 +2329,7 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     const sent7 = JSON.stringify((await reqs())[0].body.messages);
     assert.ok(!sent7.includes(stickerId) && !sent7.includes(memId));
     assert.deepEqual((sent7.match(/"tool_use_id":"[^"]+"/g) || []).map((x) => x.slice(15, -1)).sort(), (sent7.match(/"type":"tool_use","id":"[^"]+"/g) || []).map((x) => x.slice(24, -1)).sort());
-    ok('多选删除：长按或从菜单进入；正文、模型发的表情、思考摘要、工具调用、我发的消息逐项勾选；确认后数据库里同步删除，工具结果不落单');
+    ok('多选删除：只从「点消息 → 多选」进入，长按不进入、文字照常可选；正文、模型发的表情、思考摘要、工具调用、我发的消息逐项勾选；确认后数据库里同步删除，工具结果不落单');
 
     // 聊天详情页里的聊天设置：回复等待时间、语音服务直接调整，表情包进管理页；设置里不再有这三个入口
     await top7().locator('.bar-btn[aria-label="聊天详情"]').click();
@@ -2379,20 +2368,24 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     await p7.locator('.dialog .btn-primary').click();
     await top7().locator('.detail-name', { hasText: 'renamed chat' }).waitFor();
 
-    // 导出：只有 time / role / text / thinking 四个字段；工具调用及结果、编辑前原文、唤醒事件都不在里面
+    // 导出：只有 time / role / text 三个字段；思考摘要、工具调用及结果、编辑前原文、唤醒事件都不在里面；没有正文的记录跳过
     const exported = await p7.evaluate(async () => {
       const { db } = await import('./js/db.js');
       const { exportConversation } = await import('./js/backup.js');
       const conv = (await db.all('conversations'))[0];
       const all = await db.convMessages(conv.id);
-      return { out: await exportConversation(conv.id), tools: all.filter((r) => r.toolResult).length, withThinking: all.filter((r) => (r.content || []).some((b) => b.type === 'thinking' && b.thinking)).length };
+      return { out: await exportConversation(conv.id), tools: all.filter((r) => r.toolResult).length, withThinking: all.filter((r) => (r.content || []).some((b) => b.type === 'thinking' && b.thinking)).length,
+        withText: all.filter((r) => !r.toolResult && (r.role === 'user' || r.role === 'assistant') && (r.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim()).length,
+        thoughts: all.flatMap((r) => (r.content || []).filter((b) => b.type === 'thinking' && b.thinking).map((b) => b.thinking)), before: JSON.stringify(all), after: JSON.stringify(await db.convMessages(conv.id)) };
     });
     assert.ok(exported.out.length > 4 && exported.tools > 0, '这个会话里有工具结果记录，可以检验它们被排除');
     for (const m of exported.out) {
-      assert.deepEqual(Object.keys(m), ['time', 'role', 'text', 'thinking']);
-      assert.ok(['user', 'assistant'].includes(m.role) && !Number.isNaN(Date.parse(m.time)) && (m.text || m.thinking));
+      assert.deepEqual(Object.keys(m), ['time', 'role', 'text']);
+      assert.ok(['user', 'assistant'].includes(m.role) && !Number.isNaN(Date.parse(m.time)) && m.text.trim());
     }
-    assert.equal(exported.out.filter((m) => m.thinking).length, exported.withThinking, '思考摘要随所在的消息导出');
+    assert.ok(exported.withThinking > 0 && exported.thoughts.every((t) => !JSON.stringify(exported.out).includes(JSON.stringify(t).slice(1, -1))), '会话里有思考摘要，导出里没有');
+    assert.equal(exported.out.length, exported.withText, '有正文的记录都在，没有正文的跳过');
+    assert.equal(exported.after, exported.before, '导出不改动聊天数据');
     assert.ok(!/tool_use|tool_result|toolu_|已发送。/.test(JSON.stringify(exported.out)), '没有工具调用和结果');
     const dl = p7.waitForEvent('download');
     await top7().locator('.row-nav', { hasText: '导出聊天记录' }).click();
@@ -2418,7 +2411,7 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     if (SHOTS) await p7.screenshot({ path: path.join(OUT, '31-settings-chat.png') });
     assert.deepEqual(errs7, [], '页面不应有报错：\n' + errs7.join('\n'));
     await ctx7.close();
-    ok('聊天详情页：聊天设置直接调整、重命名、导出四个字段、删除要确认；设置里不再有聊天 / 语音 / 表情包入口');
+    ok('聊天详情页：聊天设置直接调整、重命名、导出三个字段、删除要确认；设置里不再有聊天 / 语音 / 表情包入口');
   }
 
   // ---- 「念头」App：念头池与六个维度 ----
