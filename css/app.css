@@ -232,6 +232,16 @@ button { background: none; border: 0; padding: 0; cursor: pointer; }
 .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .avatar:empty { display: none; } /* 未设置头像时不占位 */
 
+/* 聊天详情页顶部：头像与名称 */
+.detail-head { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18px 12px 14px; }
+.detail-avatar {
+  width: 64px; height: 64px; border-radius: 50%; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--line); color: var(--muted);
+  display: flex; align-items: center; justify-content: center; font-size: 26px;
+}
+.detail-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.detail-name { font-size: 17px; font-weight: 600; text-align: center; overflow-wrap: anywhere; }
+
 .bubble {
   padding: 9px 13px;
   border-radius: var(--bubble-radius);

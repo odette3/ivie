@@ -52,9 +52,31 @@ export async function exportData({ includeSecrets = false } = {}) {
 }
 
 export async function downloadBackup(opts) {
-  const data = await exportData(opts);
-  const name = `ivie-backup-${new Date().toISOString().slice(0, 10)}.json`;
-  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  return saveJson(`ivie-backup-${new Date().toISOString().slice(0, 10)}.json`, await exportData(opts));
+}
+
+// 导出一个会话的聊天记录：每条消息只有四个字段——time（ISO 时间）、role（user / assistant）、text（当前正文）、thinking（思考摘要）。
+// 不含工具调用及其结果、编辑前的原文、唤醒事件与唤醒日志、图片、用量等其他数据。既没有正文也没有思考摘要的记录（如只有工具调用的）不导出。
+export async function exportConversation(convId) {
+  const out = [];
+  for (const r of await db.convMessages(convId)) {
+    if (r.toolResult || (r.role !== 'user' && r.role !== 'assistant')) continue;
+    const blocks = (r.content || []).filter(Boolean);
+    const text = blocks.filter((x) => x.type === 'text').map((x) => x.text || '').join('').trim();
+    const thinking = blocks.filter((x) => x.type === 'thinking' && x.thinking).map((x) => x.thinking).join('\n\n').trim();
+    if (!text && !thinking) continue;
+    out.push({ time: new Date(r.ts).toISOString(), role: r.role, text, thinking });
+  }
+  return out;
+}
+
+export async function downloadConversation(convId, title = '') {
+  const safe = String(title || '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40);
+  return saveJson(`ivie-chat-${safe ? safe + '-' : ''}${new Date().toISOString().slice(0, 10)}.json`, await exportConversation(convId), 2);
+}
+
+async function saveJson(name, data, indent = 0) {
+  const blob = new Blob([JSON.stringify(data, null, indent)], { type: 'application/json' });
   const file = new File([blob], name, { type: 'application/json' });
   // iOS 主屏幕模式下 <a download> 不可靠，优先使用系统分享面板
   if (navigator.canShare?.({ files: [file] })) {

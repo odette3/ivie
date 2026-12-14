@@ -1,5 +1,6 @@
 // 「聊天」App：会话列表 + 聊天室。
 import { h, icon, makePage, pushPage, popPage, toast, confirmBox, promptBox, actionSheet, viewText, copyText, readImage, pickFile, shortTime } from '../ui.js';
+import { group, hint, selectField, navRow } from '../form.js';
 import { registerApp } from '../apps.js';
 import { on } from '../bus.js';
 import { db } from '../db.js';
@@ -13,11 +14,60 @@ import {
 } from '../engine.js';
 import { searchMessages, snippet, parseTerms } from '../search.js';
 import { stickerById, stickerByName, stickerUrl } from '../stickers.js';
-import { openStickerPanel } from '../pages-stickers.js';
+import { openStickerPanel, openStickers } from '../pages-stickers.js';
 import { speak, speakingId, ttsEnabled, unlockAudio } from '../tts.js';
 import { getWake } from '../wake-state.js';
 import { wakeCallsText, wakeRoundsText, addUsage, usageText } from '../wake-core.js';
-import { openMemories, openSummaries, runSummary, runExtract } from '../pages-memory.js';
+import { openMemories, openSummaries } from '../pages-memory.js';
+import { downloadConversation } from '../backup.js';
+
+// ---------- 聊天详情 ----------
+// 聊天室右上角进入。回复等待时间、语音、表情包是全局设置（对所有会话生效），入口只在这里。
+const TTS_OPTIONS = [['off', '关闭'], ['browser', '系统语音（免费，本机合成）'], ['openai', 'OpenAI 兼容接口'], ['elevenlabs', 'ElevenLabs'], ['minimax', 'MiniMax']];
+
+async function openDetails(convId) {
+  let conv = await db.get('conversations', convId);
+  if (!conv) return;
+  const p = makePage({ title: '聊天详情', className: 'chat-detail' });
+  const render = () => {
+    const name = conv.title || '新对话';
+    p.body.replaceChildren(h('div', { class: 'form' },
+      h('div', { class: 'detail-head' },
+        h('div', { class: 'detail-avatar' }, assets.avatarModel ? h('img', { src: assets.avatarModel, alt: '' }) : name.slice(0, 1)),
+        h('div', { class: 'detail-name' }, name)),
+      group('聊天记录',
+        navRow('重命名', async () => {
+          const v = await promptBox({ title: '对话名称', value: conv.title || '' });
+          if (v != null) await updateConversation(convId, { title: v.trim() });
+        }),
+        navRow('搜索聊天记录', () => openSearch(convId)),
+        navRow('导出聊天记录', async () => {
+          try { if (await downloadConversation(convId, conv.title)) toast('已导出'); } catch (e) { toast(describeError(e), 4000); }
+        })),
+      group('记忆',
+        navRow('总结', () => openSummaries(convId)),
+        navRow('长期记忆', () => openMemories(convId))),
+      group('聊天设置',
+        selectField('chat.replyDelay', { label: '回复等待时间', options: [['0', '不等待'], ['5', '5 秒'], ['10', '10 秒'], ['15', '15 秒']] }),
+        selectField('tts.provider', { label: '语音服务', options: TTS_OPTIONS, onChange: render }),
+        S.get('tts.provider') !== 'off' && navRow('语音参数', async () => (await import('./settings.js')).pageTts()),
+        navRow('表情包', openStickers)),
+      hint('聊天设置对所有会话生效。回复等待时间：发出消息后先等这么久再请求回复，期间可以接着发，几条消息会一起交给模型。'),
+      h('div', { class: 'group' }, h('div', { class: 'group-body' },
+        h('button', { class: 'row row-btn danger', type: 'button', onClick: async () => {
+          if (await confirmBox('删除整个对话及其全部消息和总结？此操作无法撤销。', { danger: true, okText: '删除' })) {
+            await deleteConversation(convId);
+            popPage(2); // 详情页和聊天室一起关掉
+          }
+        } }, '删除对话')))));
+  };
+  const offs = [
+    on('conversations-changed', async () => { const c = await db.get('conversations', convId); if (c) { conv = c; render(); } }),
+    S.onChange((path) => { if (path === 'tts.provider' || path === '*') render(); }), // 在「语音参数」里换了服务
+  ];
+  render();
+  pushPage(p.el, { onClose: () => offs.forEach((f) => f()) });
+}
 
 // ---------- 会话列表 ----------
 
@@ -87,8 +137,8 @@ function openSearch(convId = '') {
       h('div', { class: 'conv-time' }, shortTime(r.ts)))))
       : h('div', { class: 'empty' }, '没有找到相关记录。'));
   }
-  // 从聊天室里打开搜索：返回聊天室并定位，而不是再叠一层同一个对话
-  function jumpInOpenRoom(r) { popPage(); setTimeout(() => roomJumpers.get(r.convId)?.(r.id), 260); }
+  // 从聊天室的详情页里打开搜索：返回聊天室并定位，而不是再叠一层同一个对话
+  function jumpInOpenRoom(r) { popPage(2); /* 搜索页和聊天详情页 */ setTimeout(() => roomJumpers.get(r.convId)?.(r.id), 260); }
   let timer = 0;
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 180); });
   run();
@@ -225,7 +275,7 @@ async function openRoom(convId, { focusId = '' } = {}) {
   let shown = 0;
   const PAGE = 120;
 
-  const menuBtn = h('button', { class: 'bar-btn', 'aria-label': '更多', onClick: openMenu }, icon('more'));
+  const menuBtn = h('button', { class: 'bar-btn', 'aria-label': '聊天详情', onClick: () => openDetails(convId) }, icon('more'));
   const p = makePage({ title: conv.title || '新对话', right: [menuBtn], className: 'room' });
   const list = h('div', { class: 'messages' });
   const scroller = p.body;
@@ -574,27 +624,6 @@ async function openRoom(convId, { focusId = '' } = {}) {
       } },
     ]);
   });
-
-  // ---- 菜单 ----
-  function openMenu() {
-    actionSheet([
-      { label: '重命名', onClick: async () => {
-        const v = await promptBox({ title: '对话名称', value: conv.title || '' });
-        if (v != null) { conv = await updateConversation(convId, { title: v.trim() }); p.setTitle(conv.title || '新对话'); }
-      } },
-      { label: '搜索聊天记录', onClick: () => openSearch(convId) },
-      { label: '总结此对话', onClick: () => runSummary(convId) },
-      { label: '查看总结', onClick: () => openSummaries(convId) },
-      { label: '提取长期记忆', onClick: () => runExtract(convId) },
-      { label: '长期记忆', onClick: () => openMemories() },
-      { label: '删除对话', danger: true, onClick: async () => {
-        if (await confirmBox('删除整个对话及其全部消息和总结？此操作无法撤销。', { danger: true, okText: '删除' })) {
-          await deleteConversation(convId);
-          popPage();
-        }
-      } },
-    ]);
-  }
 
   async function refreshWake() {
     const w = S.get('proactive.enabled') ? await getWake() : null;

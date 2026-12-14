@@ -1,4 +1,4 @@
-// 长期记忆与总结的查看 / 编辑 / 删除页面（聊天菜单和设置都会用到）。
+// 长期记忆与总结的查看 / 编辑 / 删除页面（聊天详情和设置都会用到）。
 import { h, icon, makePage, pushPage, toast, confirmBox, promptBox, shortTime, actionSheet } from './ui.js';
 import { on } from './bus.js';
 import { db } from './db.js';
@@ -10,7 +10,8 @@ import { describeError } from './anthropic.js';
 
 const SOURCE = { auto: '自动提取', manual: '手动添加', model: '模型保存' };
 
-export function openMemories() {
+// convId：从某个会话的聊天详情进来时，页面顶部多一项「从此对话提取长期记忆」
+export function openMemories(convId = '') {
   const add = h('button', { class: 'bar-btn', 'aria-label': '添加记忆', onClick: async () => {
     const v = await promptBox({ title: '添加记忆', multiline: true, placeholder: '一条独立完整的陈述' });
     if (v && v.trim()) await saveMemory({ content: v.trim(), source: 'manual' });
@@ -20,6 +21,8 @@ export function openMemories() {
     const list = await listMemories();
     p.setSub(list.length ? `${list.length} 条` : '');
     p.body.replaceChildren(
+      convId && h('div', { class: 'group' }, h('div', { class: 'group-body' },
+        h('button', { class: 'row row-btn primary', type: 'button', onClick: (e) => runExtract(convId, e.currentTarget) }, '从此对话提取长期记忆'))),
       list.length ? h('div', { class: 'cards' }, list.map((m) => h('button', {
         class: 'card', type: 'button',
         onClick: () => actionSheet([
@@ -82,12 +85,15 @@ export async function runSummary(convId, btn) {
   }
 }
 
-export async function runExtract(convId) {
+export async function runExtract(convId, btn) {
+  if (btn) btn.disabled = true;
   toast('正在提取记忆…', 60000);
   try {
     const r = await extractMemories(convId, { force: true });
     toast(r.added || r.updated ? `新增 ${r.added} 条，更新 ${r.updated} 条` : '没有新的可记录内容');
   } catch (e) {
     toast(describeError(e), 4000);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }

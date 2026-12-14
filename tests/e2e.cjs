@@ -46,6 +46,8 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
   const row = (label) => top().locator('.row', { hasText: label }).first();
   const setField = async (label, value) => { const i = row(label).locator('input, textarea').first(); await i.fill(value); await i.blur(); };
   const toggle = async (label) => row(label).locator('.switch').click();
+  // 聊天室右上角 → 聊天详情页里的一行
+  const detail = async (label) => { await top().locator('.bar-btn[aria-label="聊天详情"]').click(); await page.waitForTimeout(280); await top().locator('.row', { hasText: label }).first().click(); await page.waitForTimeout(280); };
   const sheet = (label) => page.locator('.overlay.show .sheet-item').getByText(label, { exact: true }).click();
   const shot = async (name) => { if (SHOTS) await page.screenshot({ path: path.join(OUT, name + '.png') }); };
   const send = async (text) => {
@@ -256,12 +258,27 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
   ok('save_memory 写入长期记忆：缓存有效期间不重复放进 system（内容已在对话记录里），缓存重建或有其他变动时提供');
 
   // ---- 手动总结 + 手动提取 ----
-  await top().locator('.bar-btn[aria-label="更多"]').click();
-  await sheet('总结此对话');
+  // 聊天详情页：头像与名称在上，分组在下；原来菜单里的「总结此对话」「提取长期记忆」并进了各自的页面
+  await top().locator('.bar-btn[aria-label="聊天详情"]').click();
+  await page.waitForTimeout(280);
+  assert.equal(await top().locator('.bar-title').textContent(), '聊天详情');
+  assert.equal(await top().locator('.detail-head .detail-name').count(), 1);
+  assert.deepEqual(await top().locator('.group-title').allTextContents(), ['聊天记录', '记忆', '聊天设置']);
+  assert.deepEqual(await top().locator('.row .row-label').allTextContents(), ['重命名', '搜索聊天记录', '导出聊天记录', '总结', '长期记忆', '回复等待时间', '语音服务', '表情包']);
+  assert.equal(await top().locator('.row-btn.danger', { hasText: '删除对话' }).count(), 1);
+  await shot('03-chat-detail');
+  await row('总结').click();
+  await page.waitForTimeout(280);
+  await top().locator('.row-btn', { hasText: '总结上次总结之后的新内容' }).click();
   await page.locator('#toast.show', { hasText: '总结已保存' }).waitFor();
-  await top().locator('.bar-btn[aria-label="更多"]').click();
-  await sheet('提取长期记忆');
+  await top().locator('.card', { hasText: '这是模拟的对话总结' }).waitFor();
+  await back();
+  await row('长期记忆').click();
+  await page.waitForTimeout(280);
+  await top().locator('.row-btn', { hasText: '从此对话提取长期记忆' }).click();
   await page.locator('#toast.show', { hasText: '新增 1 条' }).waitFor();
+  await back();
+  await back();
   const counts = await idb(() => new Promise((res) => { const q = indexedDB.open('ivie'); q.onsuccess = () => { const tx = q.result.transaction(['messages', 'summaries', 'memories']); const out = {}; for (const s of ['messages', 'summaries', 'memories']) { const c = tx.objectStore(s).count(); c.onsuccess = () => { out[s] = c.result; }; } tx.oncomplete = () => res(out); }; }));
   assert.equal(counts.summaries, 1);
   assert.equal(counts.memories, 2);
@@ -274,8 +291,7 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
   ok('手动总结与记忆提取：附加保存，不覆盖原始记录');
 
   // ---- 记忆可查看 / 编辑 / 删除 ----
-  await top().locator('.bar-btn[aria-label="更多"]').click();
-  await sheet('长期记忆');
+  await detail('长期记忆');
   await top().locator('.card', { hasText: '团子' }).click();
   await sheet('编辑');
   await page.locator('.dialog textarea').fill('用户养了一只叫团子的橘猫');
@@ -286,6 +302,7 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
   await page.locator('.dialog .btn-danger').click();
   await top().locator('.card', { hasText: '乌龙茶' }).waitFor({ state: 'detached' });
   await shot('04-memories');
+  await back();
   await back();
   ok('记忆可查看、编辑、删除');
 
@@ -451,9 +468,7 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
   ok('编辑自己的消息并重新生成');
 
   // ---- 会话内搜索并定位 ----
-  await top().locator('.bar-btn[aria-label="更多"]').click();
-  await sheet('搜索聊天记录');
-  await page.waitForTimeout(300);
+  await detail('搜索聊天记录');
   await top().locator('.search-input').fill('乌龙茶');
   await top().locator('.hit', { hasText: '请记住我喜欢' }).waitFor();
   assert.equal(await top().locator('.hit mark').first().textContent(), '乌龙茶');
@@ -2201,23 +2216,83 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     await p7.waitForTimeout(100);
     ok('键盘弹出 / 收起时：原本在底部就保持最新消息可见，否则位置不动；思考摘要默认展开、可折叠');
 
-    // 设置页：「聊天」里的两项
-    while (await p7.locator('#stack > .page:not(.leave)').count()) { await top7().locator('.bar-btn[aria-label="返回"]').click(); await p7.waitForTimeout(280); }
-    await p7.locator('.app-icon[data-app="settings"]').click();
-    await top7().locator('.row-nav', { hasText: '聊天' }).click();
-    await p7.waitForTimeout(260);
+    // 聊天详情页里的聊天设置：回复等待时间、语音服务直接调整，表情包进管理页；设置里不再有这三个入口
+    await top7().locator('.bar-btn[aria-label="聊天详情"]').click();
+    await p7.waitForTimeout(280);
     const sel7 = top7().locator('.row', { hasText: '回复等待时间' }).locator('select');
     assert.deepEqual(await sel7.locator('option').allTextContents(), ['不等待', '5 秒', '10 秒', '15 秒']);
     assert.equal(await sel7.inputValue(), '0');
     await sel7.selectOption('10');
     await p7.waitForTimeout(100);
-    assert.equal(Number(await p7.evaluate(async () => (await import('./js/settings.js')).S.get('chat.replyDelay'))), 10);
+    const get7 = (k) => p7.evaluate(async (key) => (await import('./js/settings.js')).S.get(key), k);
+    assert.equal(Number(await get7('chat.replyDelay')), 10);
     await sel7.selectOption('0');
-    assert.equal(await top7().locator('.row', { hasText: '分多条发送' }).count(), 0, '不再有「分多条发送」开关');
+    const tts7 = top7().locator('.row', { hasText: '语音服务' }).locator('select');
+    assert.equal(await tts7.inputValue(), 'off');
+    assert.equal(await top7().locator('.row', { hasText: '语音参数' }).count(), 0, '关着语音时没有参数入口');
+    await tts7.selectOption('browser');
+    await top7().locator('.row-nav', { hasText: '语音参数' }).waitFor();
+    assert.equal(await get7('tts.provider'), 'browser');
+    await top7().locator('.row-nav', { hasText: '语音参数' }).click();
+    await p7.waitForTimeout(280);
+    await top7().locator('.row', { hasText: '回复完成后自动朗读' }).waitFor();
+    await top7().locator('.bar-btn[aria-label="返回"]').click();
+    await p7.waitForTimeout(280);
+    await top7().locator('.row', { hasText: '语音服务' }).locator('select').selectOption('off');
+    await p7.waitForTimeout(100);
+    assert.equal(await top7().locator('.row', { hasText: '语音参数' }).count(), 0);
+    await top7().locator('.row-nav', { hasText: '表情包' }).click();
+    await p7.waitForTimeout(280);
+    assert.equal(await top7().locator('.bar-title').textContent(), '表情包');
+    await top7().locator('.bar-btn[aria-label="返回"]').click();
+    await p7.waitForTimeout(280);
+
+    // 重命名：详情页和聊天室的标题都跟着变
+    await top7().locator('.row-nav', { hasText: '重命名' }).click();
+    await p7.locator('.dialog input').fill('renamed chat');
+    await p7.locator('.dialog .btn-primary').click();
+    await top7().locator('.detail-name', { hasText: 'renamed chat' }).waitFor();
+
+    // 导出：只有 time / role / text / thinking 四个字段；工具调用及结果、编辑前原文、唤醒事件都不在里面
+    const exported = await p7.evaluate(async () => {
+      const { db } = await import('./js/db.js');
+      const { exportConversation } = await import('./js/backup.js');
+      const conv = (await db.all('conversations'))[0];
+      const all = await db.convMessages(conv.id);
+      return { out: await exportConversation(conv.id), tools: all.filter((r) => r.toolResult).length, withThinking: all.filter((r) => (r.content || []).some((b) => b.type === 'thinking' && b.thinking)).length };
+    });
+    assert.ok(exported.out.length > 4 && exported.tools > 0, '这个会话里有工具结果记录，可以检验它们被排除');
+    for (const m of exported.out) {
+      assert.deepEqual(Object.keys(m), ['time', 'role', 'text', 'thinking']);
+      assert.ok(['user', 'assistant'].includes(m.role) && !Number.isNaN(Date.parse(m.time)) && (m.text || m.thinking));
+    }
+    assert.equal(exported.out.filter((m) => m.thinking).length, exported.withThinking, '思考摘要随所在的消息导出');
+    assert.ok(!/tool_use|tool_result|toolu_|已发送。/.test(JSON.stringify(exported.out)), '没有工具调用和结果');
+    const dl = p7.waitForEvent('download');
+    await top7().locator('.row-nav', { hasText: '导出聊天记录' }).click();
+    const file = await dl;
+    assert.match(file.suggestedFilename(), /^ivie-chat-renamed_chat-\d{4}-\d\d-\d\d\.json$/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(await file.path(), 'utf8')), exported.out);
+
+    // 删除对话：要二次确认；确认后详情页和聊天室一起关掉
+    await top7().locator('.row-btn.danger', { hasText: '删除对话' }).click();
+    await p7.locator('.overlay.show .btn', { hasText: '取消' }).click();
+    await p7.waitForTimeout(220);
+    assert.equal(await p7.evaluate(async () => (await (await import('./js/db.js')).db.all('conversations')).length), 1, '取消后对话还在');
+    await top7().locator('.row-btn.danger', { hasText: '删除对话' }).click();
+    await p7.locator('.overlay.show .btn-danger').click();
+    await top7().locator('.empty', { hasText: '还没有对话' }).waitFor();
+    assert.equal(await top7().locator('.bar-title').textContent(), '聊天');
+    assert.equal(await p7.evaluate(async () => (await (await import('./js/db.js')).db.all('messages')).length), 0);
+    await top7().locator('.bar-btn[aria-label="返回"]').click();
+    await p7.waitForTimeout(280);
+    await p7.locator('.app-icon[data-app="settings"]').click();
+    await p7.waitForTimeout(280);
+    assert.deepEqual(await top7().locator('.row-nav .row-label').allTextContents(), ['API', '提示词与上下文', '记忆', '主动消息', 'Notion', '外观', '数据', '关于']);
     if (SHOTS) await p7.screenshot({ path: path.join(OUT, '31-settings-chat.png') });
     assert.deepEqual(errs7, [], '页面不应有报错：\n' + errs7.join('\n'));
     await ctx7.close();
-    ok('设置 → 聊天：回复等待时间四档');
+    ok('聊天详情页：聊天设置直接调整、重命名、导出四个字段、删除要确认；设置里不再有聊天 / 语音 / 表情包入口');
   }
 
   // ---- 「念头」App：念头池与六个维度 ----
