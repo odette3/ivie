@@ -2239,11 +2239,43 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     await stickerEl.scrollIntoViewIfNeeded();
     await p7.waitForTimeout(150);
     const box7 = await stickerEl.boundingBox();
-    await p7.mouse.move(box7.x + box7.width / 2, box7.y + box7.height / 2);
-    await p7.mouse.down();
-    await p7.waitForTimeout(650);
-    await p7.mouse.up();
+    // 用真实的触摸事件长按（iOS 上就是这条路）：按住期间列表不可选字；不到半秒就进入多选；松手不产生点击
+    const cdp7 = await ctx7.newCDPSession(p7);
+    const touch7 = (type, x, y) => cdp7.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    const css7 = (sel) => p7.evaluate((q) => { const st = getComputedStyle(document.querySelector(q)); return st.webkitUserSelect || st.userSelect; }, sel);
+    assert.notEqual(await css7('.room .bubble-model'), 'none', '平时消息文字可以正常选');
+    // 轻点一下、按住后移开（滚动）都不进入多选
+    await top7().locator('.bubble-user').last().scrollIntoViewIfNeeded();
+    await p7.waitForTimeout(150);
+    const firstBubble = await top7().locator('.bubble-user').last().boundingBox();
+    await touch7('touchStart', firstBubble.x + 10, firstBubble.y + 10);
+    await p7.waitForTimeout(100);
+    assert.equal(await css7('.room .bubble-model'), 'none', '手指按着的时候不让系统选字');
+    await touch7('touchMove', firstBubble.x + 10, firstBubble.y - 30);
+    await p7.waitForTimeout(450);
+    await touch7('touchEnd');
+    assert.equal(await top7().locator('.messages.selecting, .messages.pressing').count(), 0);
+    assert.notEqual(await css7('.room .bubble-model'), 'none');
+    await stickerEl.scrollIntoViewIfNeeded();
+    await p7.waitForTimeout(150);
+    const at7 = await stickerEl.boundingBox();
+    await touch7('touchStart', at7.x + at7.width / 2, at7.y + at7.height / 2);
+    await p7.waitForTimeout(450);
+    assert.equal(await top7().locator('.messages.selecting').count(), 1, '按住不到半秒就进入多选，先于系统的长按选字');
+    await p7.waitForTimeout(400);
+    await touch7('touchEnd');
     await top7().locator('.messages.selecting').waitFor();
+    assert.equal(await css7('.room .bubble-model'), 'none', '多选期间不可选字');
+    assert.equal(await p7.evaluate(() => getComputedStyle(document.querySelector('.room .bubble-model')).webkitTouchCallout ?? 'n/a') !== 'default', true);
+    // 多选期间出现的选区会被立刻清掉；长按菜单（contextmenu）不弹
+    assert.equal(await p7.evaluate(async () => {
+      const el = document.querySelector('.room .bubble-model');
+      const r = document.createRange(); r.selectNodeContents(el);
+      getSelection().removeAllRanges(); getSelection().addRange(r);
+      await new Promise((f) => setTimeout(f, 80));
+      return String(getSelection());
+    }), '');
+    assert.equal(await p7.evaluate(() => !document.querySelector('.room .bubble-model').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))), true);
     await p7.waitForTimeout(100);
     assert.equal(await p7.locator('.overlay.show').count(), 0, '长按之后松手不再弹出工具详情');
     assert.ok(await stickerEl.evaluate((el) => el.classList.contains('picked')));
@@ -2254,8 +2286,8 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     await thinkEl.locator('summary').click({ force: true });
     assert.ok(await thinkEl.evaluate((el) => el.open && el.classList.contains('picked')));
     await unit7(memRec.id, `[data-unit="u:${memId}"]`).click();
-    await unit7(userRec.id, '.bubble').click();
-    await unit7(keepRec.id, '.bubble').click();
+    await unit7(userRec.id, '[data-unit]').tap();
+    await unit7(keepRec.id, '.bubble').tap();
     assert.equal(await top7().locator('.select-count').textContent(), '已选 5 项');
     await unit7(keepRec.id, '.bubble').click();
     assert.equal(await top7().locator('.select-count').textContent(), '已选 4 项');
@@ -2289,8 +2321,17 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     await p7.locator('.overlay.show .sheet-item').getByText('多选', { exact: true }).click();
     await top7().locator('.messages.selecting').waitFor();
     assert.equal(await top7().locator('.select-count').textContent(), '已选 1 项');
-    await top7().locator('.select-bar .btn', { hasText: '取消' }).click();
+    await top7().locator('.select-bar .btn', { hasText: '取消' }).tap();
     assert.equal(await top7().locator('.messages.selecting').count(), 0);
+    // 退出后恢复正常的文字交互：可以选字，选区不再被清掉，点击照常弹出菜单
+    assert.notEqual(await css7('.room .bubble-model'), 'none');
+    assert.notEqual(await p7.evaluate(async () => {
+      const el = document.querySelector('.room .bubble-model');
+      const r = document.createRange(); r.selectNodeContents(el);
+      getSelection().removeAllRanges(); getSelection().addRange(r);
+      await new Promise((f) => setTimeout(f, 80));
+      const t = String(getSelection()); getSelection().removeAllRanges(); return t;
+    }), '');
     assert.deepEqual(await dump7(), after7);
     // 之后的请求里工具调用和结果仍然一一对应（没有落单的结果）
     await clearReqs();

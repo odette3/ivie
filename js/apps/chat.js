@@ -593,29 +593,67 @@ async function openRoom(convId, { focusId = '' } = {}) {
       toast(`已删除 ${r.parts} 项`);
     } catch (err) { toast(err.message, 3500); }
   }
-  // 长按：按住约半秒不动。之后松手时的那一次点击不算数
-  let pressTimer = 0;
-  let pressAt = null;
-  let swallowClick = false;
-  const cancelPress = () => { clearTimeout(pressTimer); pressTimer = 0; };
-  list.addEventListener('pointerdown', (e) => {
-    cancelPress();
+  // 长按进入多选。iOS 上长按文字本来是系统选字（约半秒时出现放大镜和选字菜单），同一个手势只能给一方：
+  //   - 手指按在可勾选的内容上时，列表先加上 pressing（CSS：这段时间不可选字、不弹长按菜单），松手或移动后去掉；
+  //   - 计时比系统的短（HOLD），先一步进入多选；进入后由 selecting 接着禁止，直到退出；
+  //   - 再加两道保险：selectstart 一律取消，已经出现的选区立刻清掉（selectionchange）。
+  // 所以聊天里的消息长按不再选字（复制走「点消息 → 复制」）；退出多选后 CSS 恢复原样，鼠标拖选等不受影响。
+  // 触摸走 touch 事件：系统接管手势时发的 pointercancel 来得太早，会把计时取消掉。鼠标走 pointer 事件。
+  const HOLD = 350;
+  let press = null;        // { x, y, timer, fired }
+  let swallowClick = false; // 长按生效后松手时的那一次点击不算数
+  function startPress(el, x, y, touch) {
+    endPress();
     swallowClick = false;
-    const el = !selecting && (e.button || 0) === 0 && unitAt(e.target);
-    if (!el) return;
-    pressAt = { x: e.clientX, y: e.clientY };
-    pressTimer = setTimeout(() => { pressTimer = 0; enterSelect(el); swallowClick = selecting; }, 500);
+    if (touch) list.classList.add('pressing');
+    press = { x, y, fired: false, timer: setTimeout(() => {
+      press.timer = 0;
+      enterSelect(el);
+      press.fired = selecting;
+      swallowClick = selecting;
+    }, HOLD) };
+  }
+  function endPress() {
+    if (press) clearTimeout(press.timer);
+    const fired = !!press?.fired;
+    press = null;
+    list.classList.remove('pressing');
+    return fired;
+  }
+  const movedFar = (x, y) => press && Math.hypot(x - press.x, y - press.y) > 10;
+  list.addEventListener('touchstart', (e) => {
+    swallowClick = false;
+    const el = !selecting && e.touches.length === 1 && unitAt(e.target);
+    if (!el) { endPress(); return; }
+    startPress(el, e.touches[0].clientX, e.touches[0].clientY, true);
+  }, { passive: true });
+  list.addEventListener('touchmove', (e) => { const t = e.touches[0]; if (t && movedFar(t.clientX, t.clientY)) endPress(); }, { passive: true });
+  list.addEventListener('touchend', (e) => {
+    if (endPress()) { if (e.cancelable) e.preventDefault(); swallowClick = false; } // 长按之后松手：不再产生点击
   });
-  list.addEventListener('pointermove', (e) => { if (pressTimer && pressAt && Math.hypot(e.clientX - pressAt.x, e.clientY - pressAt.y) > 10) cancelPress(); });
-  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(ev, cancelPress);
-  scroller.addEventListener('scroll', cancelPress, { passive: true });
-  // 有的系统长按会触发 contextmenu（安卓、桌面右键）：同样进入多选，不弹系统菜单
+  list.addEventListener('touchcancel', () => { endPress(); });
+  list.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') return;
+    const el = !selecting && (e.button || 0) === 0 && unitAt(e.target);
+    if (el) startPress(el, e.clientX, e.clientY, false); else { endPress(); swallowClick = false; }
+  });
+  list.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch' && movedFar(e.clientX, e.clientY)) endPress(); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(ev, (e) => { if (e.pointerType !== 'touch') endPress(); });
+  scroller.addEventListener('scroll', () => { if (press && !press.fired) endPress(); }, { passive: true });
+  const noSystemSelect = () => selecting || list.classList.contains('pressing');
+  list.addEventListener('selectstart', (e) => { if (noSystemSelect()) e.preventDefault(); });
+  const onSelectionChange = () => {
+    if (!noSystemSelect()) return;
+    const sel = getSelection?.();
+    if (sel && !sel.isCollapsed && sel.anchorNode && list.contains(sel.anchorNode)) sel.removeAllRanges();
+  };
+  document.addEventListener('selectionchange', onSelectionChange);
+  // 有的系统长按会触发 contextmenu（安卓、桌面右键）：同样进入多选，不弹系统菜单；多选期间一律不弹
   list.addEventListener('contextmenu', (e) => {
     const el = unitAt(e.target);
-    if (!el) return;
+    if (!el && !selecting) return;
     e.preventDefault();
-    cancelPress();
-    if (!selecting) enterSelect(el);
+    if (!selecting && el) { endPress(); enterSelect(el); }
   });
 
   // ---- 消息操作 ----
@@ -751,6 +789,8 @@ async function openRoom(convId, { focusId = '' } = {}) {
     offs.forEach((f) => f());
     fit?.disconnect();
     document.removeEventListener('visibilitychange', onHidden);
+    document.removeEventListener('selectionchange', onSelectionChange);
+    endPress();
     replyNow({ ui: false }); // 还在等待时间里就离开聊天室：现在就请求回复
     if (roomJumpers.get(convId) === jumpTo) roomJumpers.delete(convId);
   } });

@@ -287,7 +287,12 @@ button { background: none; border: 0; padding: 0; cursor: pointer; }
 .thinking summary { cursor: pointer; padding: 2px 4px; }
 .thinking-body { white-space: pre-wrap; padding: 6px 10px; border-left: 2px solid var(--line); margin-top: 4px; }
 /* 多选删除：每个可勾选的内容左上角一个圆圈，选中后打勾 */
-.messages.selecting { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* pressing：手指按在一项上的这段时间；selecting：多选期间。两者都不让系统选字、不弹长按菜单；类去掉后恢复原样 */
+.messages.pressing, .messages.pressing *, .messages.selecting, .messages.selecting * {
+  -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important; -webkit-user-drag: none;
+}
+.messages.selecting [data-unit] { touch-action: manipulation; }
+.messages.selecting [data-unit] * { pointer-events: none; } /* 点到气泡里的链接、图片、代码块，都算点这一项 */
 .messages.selecting [data-unit] { position: relative; cursor: pointer; outline: 1px dashed var(--muted); outline-offset: 3px; }
 .messages.selecting [data-unit]::after {
   content: ''; position: absolute; top: -8px; left: -8px; width: 20px; height: 20px; box-sizing: border-box;
@@ -298,7 +303,6 @@ button { background: none; border: 0; padding: 0; cursor: pointer; }
 .messages.selecting .chip[data-unit]::after { top: 50%; left: 6px; width: 16px; height: 16px; line-height: 13px; font-size: 10px; transform: translateY(-50%); }
 .messages.selecting [data-unit].picked { outline: 2px solid var(--danger); }
 .messages.selecting [data-unit].picked::after { content: '✓'; background: var(--danger); border-color: var(--danger); color: #fff; }
-.messages.selecting .thinking summary { pointer-events: none; }
 .sticker-msg img { -webkit-touch-callout: none; }
 .select-bar { display: flex; align-items: center; gap: 10px; }
 .select-bar .select-count { flex: 1; text-align: center; font-size: 14px; color: var(--muted); }
