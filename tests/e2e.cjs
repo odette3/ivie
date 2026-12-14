@@ -2216,6 +2216,91 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${nam
     await p7.waitForTimeout(100);
     ok('键盘弹出 / 收起时：原本在底部就保持最新消息可见，否则位置不动；思考摘要默认展开、可折叠');
 
+    // 多选删除：长按进入；正文、模型发的表情、思考摘要、工具调用、我发的消息都可以单独勾选；确认后从数据库里删掉
+    const dump7 = () => p7.evaluate(async () => {
+      const { db } = await import('./js/db.js');
+      const conv = (await db.all('conversations'))[0];
+      return (await db.convMessages(conv.id)).map((r) => ({ id: r.id, tool: !!r.toolResult, role: r.role, meta: Object.keys(r.toolMeta || {}), calls: (r.calls || []).map((c) => c.id),
+        blocks: (r.content || []).map((b) => (b.type === 'text' ? b.text : b.type === 'tool_use' ? `[${b.name}:${b.id}]` : b.type === 'tool_result' ? `[result:${b.tool_use_id}]` : `[${b.type}]`)) }));
+    });
+    const before7 = await dump7();
+    const stickerRec = before7.findLast((r) => r.blocks.length === 1 && /^\[send_sticker:/.test(r.blocks[0]));
+    const memRec = before7.findLast((r) => r.blocks.some((b) => /^\[save_memory:/.test(b)));
+    const thinkRec = before7.findLast((r) => r.blocks.includes('[thinking]') && r.blocks.length > 1);
+    const userRec = before7.findLast((r) => r.role === 'user' && !r.tool && r.blocks.join('').includes('分条再记住'));
+    const keepRec = before7.findLast((r) => r.blocks.join('') === '记好了');
+    assert.ok(stickerRec && memRec && thinkRec && userRec && keepRec, '会话里有表情、工具调用、思考摘要可供删除');
+    const stickerId = /:(.+)\]$/.exec(stickerRec.blocks[0])[1];
+    const memId = /:(.+)\]$/.exec(memRec.blocks.find((b) => /^\[save_memory:/.test(b)))[1];
+    assert.ok(before7.some((r) => r.tool && r.blocks.includes(`[result:${stickerId}]`)) && before7.some((r) => r.tool && r.blocks.includes(`[result:${memId}]`)));
+    const unit7 = (id, sel) => top7().locator(`[data-id="${id}"] ${sel}`).first();
+    // 模型发的表情：点一下仍是工具详情（原来没有删除入口）；长按进入多选并勾上它
+    const stickerEl = unit7(stickerRec.id, '[data-unit^="u:"]');
+    await stickerEl.scrollIntoViewIfNeeded();
+    await p7.waitForTimeout(150);
+    const box7 = await stickerEl.boundingBox();
+    await p7.mouse.move(box7.x + box7.width / 2, box7.y + box7.height / 2);
+    await p7.mouse.down();
+    await p7.waitForTimeout(650);
+    await p7.mouse.up();
+    await top7().locator('.messages.selecting').waitFor();
+    await p7.waitForTimeout(100);
+    assert.equal(await p7.locator('.overlay.show').count(), 0, '长按之后松手不再弹出工具详情');
+    assert.ok(await stickerEl.evaluate((el) => el.classList.contains('picked')));
+    assert.equal(await top7().locator('.select-count').textContent(), '已选 1 项');
+    assert.ok(!(await top7().locator('.composer:not(.select-bar)').isVisible()), '多选时输入区收起');
+    // 逐项勾选：思考摘要（不会被折叠）、工具调用（不弹详情）、我发的消息、一段正文；再点一次取消勾选
+    const thinkEl = unit7(thinkRec.id, 'details.thinking');
+    await thinkEl.locator('summary').click({ force: true });
+    assert.ok(await thinkEl.evaluate((el) => el.open && el.classList.contains('picked')));
+    await unit7(memRec.id, `[data-unit="u:${memId}"]`).click();
+    await unit7(userRec.id, '.bubble').click();
+    await unit7(keepRec.id, '.bubble').click();
+    assert.equal(await top7().locator('.select-count').textContent(), '已选 5 项');
+    await unit7(keepRec.id, '.bubble').click();
+    assert.equal(await top7().locator('.select-count').textContent(), '已选 4 项');
+    assert.equal(await p7.locator('.overlay.show').count(), 0);
+    if (SHOTS) await p7.screenshot({ path: path.join(OUT, '31-multi-select.png') });
+    // 删除要确认；取消后什么都没变
+    await top7().locator('.select-bar .btn-danger').click();
+    assert.match(await p7.locator('.overlay.show .dialog').textContent(), /删除选中的 4 项/);
+    await p7.locator('.overlay.show .btn', { hasText: '取消' }).click();
+    await p7.waitForTimeout(220);
+    assert.deepEqual(await dump7(), before7);
+    await top7().locator('.select-bar .btn-danger').click();
+    await p7.locator('.overlay.show .btn-danger').click();
+    await top7().locator('.messages:not(.selecting)').waitFor();
+    await p7.waitForTimeout(150);
+    const after7 = await dump7();
+    const left7 = (id) => after7.find((r) => r.id === id);
+    assert.ok(!left7(stickerRec.id) && !left7(userRec.id), '只有表情的记录、我发的消息整条删掉');
+    assert.ok(!/send_sticker:|save_memory:/.test(JSON.stringify(after7.filter((r) => [stickerRec.id, memRec.id].includes(r.id)))));
+    assert.ok(!JSON.stringify(after7).includes(stickerId) && !JSON.stringify(after7).includes(memId), '工具调用、它的结果、附加信息和调用记录都不再保存');
+    assert.deepEqual(left7(thinkRec.id).blocks, thinkRec.blocks.filter((b) => b !== '[thinking]'), '只删掉思考摘要，同一条记录里的其他内容还在');
+    assert.deepEqual(left7(keepRec.id), keepRec, '没勾选的不动');
+    const gone7 = [stickerRec.id, userRec.id, ...before7.filter((r) => r.tool && r.blocks.every((b) => b === `[result:${stickerId}]` || b === `[result:${memId}]`)).map((r) => r.id), ...(memRec.blocks.length === 1 ? [memRec.id] : [])];
+    assert.deepEqual(after7.map((r) => r.id), before7.map((r) => r.id).filter((id) => !gone7.includes(id)), '其余记录一条不少');
+    // 界面同步：删掉的不在了，输入区回来
+    assert.equal(await top7().locator(`[data-id="${stickerRec.id}"], [data-id="${userRec.id}"], [data-unit="u:${memId}"]`).count(), 0);
+    assert.equal(await unit7(thinkRec.id, 'details.thinking').count(), 0);
+    assert.ok(await top7().locator('.composer-input').isVisible());
+    // 点消息 →「多选」也能进入；取消后不删任何东西
+    await unit7(keepRec.id, '.bubble').click();
+    await p7.locator('.overlay.show .sheet-item').getByText('多选', { exact: true }).click();
+    await top7().locator('.messages.selecting').waitFor();
+    assert.equal(await top7().locator('.select-count').textContent(), '已选 1 项');
+    await top7().locator('.select-bar .btn', { hasText: '取消' }).click();
+    assert.equal(await top7().locator('.messages.selecting').count(), 0);
+    assert.deepEqual(await dump7(), after7);
+    // 之后的请求里工具调用和结果仍然一一对应（没有落单的结果）
+    await clearReqs();
+    await send7('删完之后');
+    await settled7();
+    const sent7 = JSON.stringify((await reqs())[0].body.messages);
+    assert.ok(!sent7.includes(stickerId) && !sent7.includes(memId));
+    assert.deepEqual((sent7.match(/"tool_use_id":"[^"]+"/g) || []).map((x) => x.slice(15, -1)).sort(), (sent7.match(/"type":"tool_use","id":"[^"]+"/g) || []).map((x) => x.slice(24, -1)).sort());
+    ok('多选删除：长按或从菜单进入；正文、模型发的表情、思考摘要、工具调用、我发的消息逐项勾选；确认后数据库里同步删除，工具结果不落单');
+
     // 聊天详情页里的聊天设置：回复等待时间、语音服务直接调整，表情包进管理页；设置里不再有这三个入口
     await top7().locator('.bar-btn[aria-label="聊天详情"]').click();
     await p7.waitForTimeout(280);

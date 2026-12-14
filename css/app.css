@@ -286,6 +286,23 @@ button { background: none; border: 0; padding: 0; cursor: pointer; }
 .thinking { font-size: 13px; color: var(--muted); max-width: 100%; }
 .thinking summary { cursor: pointer; padding: 2px 4px; }
 .thinking-body { white-space: pre-wrap; padding: 6px 10px; border-left: 2px solid var(--line); margin-top: 4px; }
+/* 多选删除：每个可勾选的内容左上角一个圆圈，选中后打勾 */
+.messages.selecting { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.messages.selecting [data-unit] { position: relative; cursor: pointer; outline: 1px dashed var(--muted); outline-offset: 3px; }
+.messages.selecting [data-unit]::after {
+  content: ''; position: absolute; top: -8px; left: -8px; width: 20px; height: 20px; box-sizing: border-box;
+  border-radius: 50%; background: var(--bg); border: 1.5px solid var(--muted);
+  font-size: 12px; line-height: 17px; text-align: center; font-weight: 700;
+}
+.messages.selecting .chip[data-unit] { padding-left: 30px; }
+.messages.selecting .chip[data-unit]::after { top: 50%; left: 6px; width: 16px; height: 16px; line-height: 13px; font-size: 10px; transform: translateY(-50%); }
+.messages.selecting [data-unit].picked { outline: 2px solid var(--danger); }
+.messages.selecting [data-unit].picked::after { content: '✓'; background: var(--danger); border-color: var(--danger); color: #fff; }
+.messages.selecting .thinking summary { pointer-events: none; }
+.sticker-msg img { -webkit-touch-callout: none; }
+.select-bar { display: flex; align-items: center; gap: 10px; }
+.select-bar .select-count { flex: 1; text-align: center; font-size: 14px; color: var(--muted); }
+.select-bar .btn:disabled { opacity: 0.4; }
 .error { align-self: center; max-width: 92%; font-size: 13px; color: var(--danger); background: var(--surface); box-shadow: 0 0 0 1px var(--line); padding: 8px 12px; border-radius: 12px; display: flex; gap: 10px; align-items: center; overflow-wrap: anywhere; }
 .link { color: inherit; text-decoration: underline; text-underline-offset: 2px; font-size: 13px; flex: none; }
 .more { align-self: center; color: var(--muted); padding: 6px; }
