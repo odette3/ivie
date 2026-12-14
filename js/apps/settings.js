@@ -12,7 +12,6 @@ import { wakeNotice } from '../wake-core.js';
 import { buildRequest, listConversations, lastRequest } from '../engine.js';
 import { listMemories } from '../memory.js';
 import { openMemories, openSummaries } from '../pages-memory.js';
-import { openStickers } from '../pages-stickers.js';
 import { notionStatus, notionSetRoot, notionSetAllowDelete, notionTool, notionReadPages, notionReadClear } from '../notion.js';
 import { speak, browserVoices } from '../tts.js';
 import { mindForWake } from '../mind.js';
@@ -138,16 +137,6 @@ function pagePrompt() {
         const copy = JSON.parse(JSON.stringify(lastRequest, (k, v) => (k === 'data' && typeof v === 'string' && v.length > 200 ? `[base64 ${v.length} 字符]` : v)));
         viewText('上一次请求', JSON.stringify(copy, null, 2));
       })),
-  ]);
-}
-
-// ---------- 聊天 ----------
-
-function pageChat() {
-  subPage('聊天', () => [
-    group('我发出的消息',
-      selectField('chat.replyDelay', { label: '回复等待时间', options: [['0', '不等待'], ['5', '5 秒'], ['10', '10 秒'], ['15', '15 秒']] })),
-    hint('发出消息后先等这么久再请求回复，期间可以接着发，几条消息会一起交给模型。等待时在输入框里打字、或又发出一条，就重新计时；切到后台或离开聊天室时立即请求。「不等待」：每发一条就立即请求回复。模型生成回复期间不能发送。'),
   ]);
 }
 
@@ -334,7 +323,8 @@ function pageNotion() {
 
 // ---------- 语音 ----------
 
-function pageTts() {
+// 入口在聊天详情页（「聊天设置 → 语音服务」选了某个服务之后的「语音参数」）；设置是全局的
+export function pageTts() {
   subPage('语音', (rerender) => {
     const provider = S.get('tts.provider');
     const nodes = [
@@ -524,13 +514,10 @@ function openSettings() {
     group('',
       navRow('API', pageApi),
       navRow('提示词与上下文', pagePrompt),
-      navRow('聊天', pageChat),
       navRow('记忆', pageMemory),
       navRow('主动消息', pageProactive),
-      navRow('Notion', pageNotion),
-      navRow('语音', pageTts)),
+      navRow('Notion', pageNotion)),
     group('',
-      navRow('表情包', openStickers),
       navRow('外观', pageAppearance),
       navRow('数据', pageData),
       navRow('关于', pageAbout))));

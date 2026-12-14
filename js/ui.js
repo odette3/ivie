@@ -68,8 +68,10 @@ function removeTop() {
   setTimeout(() => top.el.remove(), 220);
 }
 
-export function popPage() {
-  if (stack.length) history.back();
+// n：一次关闭最上面的几个页面
+export function popPage(n = 1) {
+  n = Math.min(n, stack.length);
+  if (n > 0) history.go(-n);
 }
 
 // 回到主页
