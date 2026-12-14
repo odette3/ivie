@@ -267,6 +267,71 @@ export async function deleteMessage(id) {
   emit('history-changed');
 }
 
+// 多选删除：按用户勾选的内容删除，不替用户多删。picks：[{ id, units }]，units 里的每一项是
+//   '*'（整条记录：用户消息）、't:<第几段文字>'、'k:<思考块的下标>'、'u:<工具调用的 id>'（模型发的表情也是一次工具调用）。
+// 一条助手记录里只删掉选中的块，其余的留在原位；剩下的内容不再有可显示的块时，整条记录一起删掉。
+// 删掉的工具调用，它在界面上不显示的结果块、附加信息（toolMeta）和消息详情里的调用记录（calls）一并删掉——
+// 否则历史里会留下没有对应调用的结果，下一次请求会被 API 拒绝。
+// 返回 { parts, records }：删掉了几项内容、其中有几条记录被整条删掉。
+const SHOWN = (b) => b && ((b.type === 'text' && (b.text || '').trim()) || (b.type === 'thinking' && b.thinking) || b.type === 'tool_use' || b.type === 'server_tool_use');
+export async function deleteParts(convId, picks) {
+  if (running.has(convId)) throw new Error('正在生成回复，请稍后再删除');
+  const all = await db.convMessages(convId);
+  const byId = new Map(all.map((r) => [r.id, r]));
+  const gone = new Set(); // 被删掉的工具调用 id
+  const removed = [];     // 整条删掉的记录 id
+  const changed = [];     // 内容变了的记录
+  let parts = 0;
+  for (const { id, units } of picks || []) {
+    const rec = byId.get(id);
+    if (!rec || rec.convId !== convId || rec.toolResult || !units?.length) continue;
+    const content = rec.content || [];
+    const drop = new Set();
+    if (rec.role !== 'assistant' || units.includes('*')) content.forEach((_, i) => drop.add(i));
+    else {
+      const runs = textRuns(content);
+      for (const u of units) {
+        const key = String(u).slice(2);
+        if (u[0] === 't' && runs[Number(key)]) for (let i = runs[Number(key)][0]; i < runs[Number(key)][1]; i++) drop.add(i);
+        else if (u[0] === 'k' && content[Number(key)]?.type === 'thinking') drop.add(Number(key));
+        else if (u[0] === 'u') content.forEach((b, i) => { if (b && (b.id === key || b.tool_use_id === key)) drop.add(i); }); // 服务端工具的结果块在同一条记录里
+      }
+    }
+    if (!drop.size && content.length) continue;
+    parts += rec.role !== 'assistant' || units.includes('*') ? 1 : units.length;
+    const next = content.filter((_, i) => !drop.has(i));
+    const whole = !next.some(SHOWN);
+    for (const b of whole ? content : content.filter((_, i) => drop.has(i))) if (b && (b.type === 'tool_use' || b.type === 'server_tool_use')) gone.add(b.id);
+    if (whole) { removed.push(rec.id); continue; }
+    rec.content = next;
+    if (rec.toolMeta) { rec.toolMeta = Object.fromEntries(Object.entries(rec.toolMeta).filter(([k]) => !gone.has(k))); if (!Object.keys(rec.toolMeta).length) delete rec.toolMeta; }
+    changed.push(rec);
+  }
+  // 工具结果：只去掉被删调用的那几个结果块；一条结果记录里的块都去掉了就删掉这条记录
+  if (gone.size) {
+    for (const r of all) {
+      if (removed.includes(r.id)) continue;
+      // 调用记录在同一次响应的第一条记录上（不一定是发起调用的那一条）
+      if (Array.isArray(r.calls) && r.calls.some((c) => gone.has(c.id))) { r.calls = r.calls.filter((c) => !gone.has(c.id)); if (!changed.includes(r)) changed.push(r); }
+      if (!r.toolResult) continue;
+      const keep = (r.content || []).filter((b) => !(b && b.type === 'tool_result' && gone.has(b.tool_use_id)));
+      if (keep.length === (r.content || []).length) continue;
+      if (keep.length) { r.content = keep; changed.push(r); } else removed.push(r.id);
+    }
+  }
+  for (const r of changed) await db.putMessage(r);
+  for (const id of removed) await db.delMessage(id);
+  if (changed.length || removed.length) {
+    const conv = await db.get('conversations', convId);
+    const hit = conv && changed.find((r) => r.ts === conv.lastMessageAt && !r.toolResult);
+    if (hit) { conv.preview = (textOf(hit.content) || '[图片]').slice(0, 80); await db.put('conversations', conv); emit('conversations-changed'); }
+    for (const id of removed) emit('message-deleted', id);
+    for (const r of changed) if (!r.toolResult) emit('message-saved', r); // 原位重画，不打乱滚动位置
+    emit('history-changed');
+  }
+  return { parts, records: removed.filter((id) => !byId.get(id).toolResult).length };
+}
+
 // 一条消息里连续的文字块算作一段（界面上的一个气泡）。返回每段的 [起, 止) 下标。
 export function textRuns(content) {
   const runs = [];

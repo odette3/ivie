@@ -10,7 +10,7 @@ import { renderMarkdown } from '../markdown.js';
 import { describeError, textOf } from '../anthropic.js';
 import {
   createConversation, listConversations, updateConversation, deleteConversation,
-  addUserMessage, runTurn, retryTurn, regenerate, deleteMessage, editMessage, deleteAfter, textRuns, sentText, turnLogText, isRunning, setWaiting, stop,
+  addUserMessage, runTurn, retryTurn, regenerate, deleteMessage, deleteParts, editMessage, deleteAfter, textRuns, sentText, turnLogText, isRunning, setWaiting, stop,
 } from '../engine.js';
 import { searchMessages, snippet, parseTerms } from '../search.js';
 import { stickerById, stickerByName, stickerUrl } from '../stickers.js';
@@ -183,37 +183,39 @@ function toolLabel(b) {
 const STOP_NOTES = { max_tokens: '已达到输出上限，回复被截断', aborted: '已停止', error: '连接中断，回复不完整' };
 const WAKE_TEXT = { message_sent: '已发送消息', no_message: '未发送消息', error: '出错' };
 
-// 把一条助手消息的内容块渲染成若干气泡 / 标记
+// 把一条助手消息的内容块渲染成若干气泡 / 标记。
+// 保存下来的记录里，每一段文字、每个思考摘要、每次工具调用（含表情）各带一个 data-unit，多选删除时按它定位（见 engine.deleteParts）
 function assistantParts(content, { live = false, toolMeta = null } = {}) {
   const out = [];
   let text = '';
   let run = 0;       // 第几段连续文字（与 engine.textRuns 对应，编辑时用）
   let inRun = false;
+  const unit = (u) => (live ? null : u);
   const flush = () => {
-    if (inRun) { if (text) out.push(h('div', { class: 'bubble bubble-model md', 'data-run': run, html: renderMarkdown(text) })); run++; }
+    if (inRun) { if (text) out.push(h('div', { class: 'bubble bubble-model md', 'data-run': run, 'data-unit': unit('t:' + run), html: renderMarkdown(text) })); run++; }
     text = '';
     inRun = false;
   };
-  for (const b of content || []) {
-    if (!b) continue;
+  for (const [i, b] of (content || []).entries()) {
+    if (!b) { flush(); continue; }
     if (b.type === 'text') { text += b.text || ''; inRun = true; continue; }
     flush();
     if (b.type === 'thinking' && b.thinking) {
-      out.push(h('details', { class: 'thinking', open: true }, h('summary', null, '思考摘要'), h('div', { class: 'thinking-body' }, b.thinking))); // 默认展开，可手动折叠
+      out.push(h('details', { class: 'thinking', open: true, 'data-unit': unit('k:' + i) }, h('summary', null, '思考摘要'), h('div', { class: 'thinking-body' }, b.thinking))); // 默认展开，可手动折叠
     } else if (b.type === 'tool_use' && b.name === 'send_sticker') {
       // 模型发送的表情：优先按当时记录的 id 查找（之后改名也能显示），其次按名称
       const meta = toolMeta?.[b.id];
       const st = (meta && stickerById(meta.stickerId)) || (live || meta ? stickerByName(b.input?.name) : null);
       out.push(st
-        ? h('button', { class: 'sticker-msg', type: 'button', 'data-tool': b.id }, h('img', { src: stickerUrl(st), alt: `表情：${st.name}` }))
-        : h('button', { class: 'chip', type: 'button', 'data-tool': b.id }, live ? '表情 · …' : `表情 · ${meta?.name || b.input?.name || ''}` + (meta ? '（已从库中删除）' : '（未发送）')));
+        ? h('button', { class: 'sticker-msg', type: 'button', 'data-tool': b.id, 'data-unit': unit('u:' + b.id) }, h('img', { src: stickerUrl(st), alt: `表情：${st.name}` }))
+        : h('button', { class: 'chip', type: 'button', 'data-tool': b.id, 'data-unit': unit('u:' + b.id) }, live ? '表情 · …' : `表情 · ${meta?.name || b.input?.name || ''}` + (meta ? '（已从库中删除）' : '（未发送）')));
     } else if (live && b.type === 'tool_use' && b.name === 'send_message' && ('_json' in b || sentText(b))) {
       // send_message：一条收完就显示一条，还在接收的那一条显示为「正在输入」。保存后它们是各自独立的记录
       out.push('_json' in b
         ? h('div', { class: 'bubble bubble-model typing' }, h('span'), h('span'), h('span'))
         : h('div', { class: 'bubble bubble-model md', html: renderMarkdown(sentText(b)) }));
     } else if (b.type === 'tool_use' || b.type === 'server_tool_use') {
-      out.push(h('button', { class: 'chip', type: 'button', 'data-tool': b.id }, '工具 · ' + toolLabel(b)));
+      out.push(h('button', { class: 'chip', type: 'button', 'data-tool': b.id, 'data-unit': unit('u:' + b.id) }, '工具 · ' + toolLabel(b)));
     } else if (b.type === 'fallback') {
       out.push(h('div', { class: 'note' }, `${b.from?.model || '原模型'} 拒绝了请求，已由 ${b.to?.model || '备用模型'} 继续`));
     }
@@ -242,11 +244,11 @@ function renderRecord(rec) {
     if (rec.sticker && imgs.length) {
       const b = imgs[0];
       return h('div', { class: 'msg msg-user', 'data-id': rec.id },
-        h('div', { class: 'msg-col' }, h('div', { class: 'msg-images sticker-msg' }, h('img', { src: `data:${b.source.media_type};base64,${b.source.data}`, alt: `表情：${rec.sticker.name}` }))),
+        h('div', { class: 'msg-col', 'data-unit': '*' }, h('div', { class: 'msg-images sticker-msg' }, h('img', { src: `data:${b.source.media_type};base64,${b.source.data}`, alt: `表情：${rec.sticker.name}` }))),
         avatar('user'));
     }
     return h('div', { class: 'msg msg-user', 'data-id': rec.id },
-      h('div', { class: 'msg-col' },
+      h('div', { class: 'msg-col', 'data-unit': '*' },
         q ? h('button', { class: 'quote', type: 'button', 'data-quote': q.id || '' },
           h('span', { class: 'quote-who' }, q.role === 'assistant' ? '对方' : '我'), q.text) : null,
         imgs.length ? h('div', { class: 'msg-images' }, imgs.map((b) => h('img', { src: `data:${b.source.media_type};base64,${b.source.data}`, alt: '图片' }))) : null,
@@ -541,8 +543,90 @@ async function openRoom(convId, { focusId = '' } = {}) {
     await requestReply();
   }
 
+  // ---- 多选删除 ----
+  // 长按一项（或点消息 →「多选」）进入。可勾选的是每个带 data-unit 的元素：一段正文、一张表情、一个思考摘要、一次工具调用、
+  // 或者一整条我发的消息。选哪些完全由用户决定，不替用户连带勾选。删除走 engine.deleteParts，直接改数据库里的记录。
+  let selecting = false;
+  const picked = new Set(); // `${记录 id}|${unit}`
+  const unitKey = (el) => { const host = el?.closest('[data-id]'); return host && el.dataset.unit ? host.dataset.id + '|' + el.dataset.unit : ''; };
+  const unitAt = (target) => { const el = target.closest?.('[data-unit]'); return el && list.contains(el) && !el.closest('.live') ? el : null; };
+  const pickCount = h('div', { class: 'select-count' });
+  const pickDelete = h('button', { class: 'btn btn-danger', type: 'button', onClick: deletePicked }, '删除');
+  const selectBar = h('footer', { class: 'composer select-bar' },
+    h('button', { class: 'btn', type: 'button', onClick: () => exitSelect() }, '取消'), pickCount, pickDelete);
+  function paintPicks() {
+    list.classList.toggle('selecting', selecting);
+    for (const el of list.querySelectorAll('[data-unit]')) el.classList.toggle('picked', selecting && picked.has(unitKey(el)));
+    pickCount.textContent = picked.size ? `已选 ${picked.size} 项` : '点选要删除的内容';
+    pickDelete.disabled = !picked.size;
+  }
+  function enterSelect(el) {
+    if (selecting) return;
+    if (isRunning(convId)) { toast('正在生成回复，请稍后再试'); return; }
+    selecting = true;
+    picked.clear();
+    const key = unitKey(el);
+    if (key) picked.add(key);
+    getSelection?.()?.removeAllRanges?.();
+    ta.blur();
+    composer.style.display = 'none';
+    p.el.append(selectBar);
+    paintPicks();
+  }
+  function exitSelect() {
+    if (!selecting) return;
+    selecting = false;
+    picked.clear();
+    selectBar.remove();
+    composer.style.display = '';
+    paintPicks();
+  }
+  async function deletePicked() {
+    if (!picked.size) return;
+    const n = picked.size;
+    if (!await confirmBox(`删除选中的 ${n} 项？删除后它们不会再出现在发给模型的上下文中，无法恢复。`, { danger: true, okText: '删除' })) return;
+    const by = new Map();
+    for (const key of picked) { const at = key.indexOf('|'); const id = key.slice(0, at); by.set(id, [...(by.get(id) || []), key.slice(at + 1)]); }
+    try {
+      const r = await deleteParts(convId, [...by].map(([id, units]) => ({ id, units })));
+      exitSelect();
+      toast(`已删除 ${r.parts} 项`);
+    } catch (err) { toast(err.message, 3500); }
+  }
+  // 长按：按住约半秒不动。之后松手时的那一次点击不算数
+  let pressTimer = 0;
+  let pressAt = null;
+  let swallowClick = false;
+  const cancelPress = () => { clearTimeout(pressTimer); pressTimer = 0; };
+  list.addEventListener('pointerdown', (e) => {
+    cancelPress();
+    swallowClick = false;
+    const el = !selecting && (e.button || 0) === 0 && unitAt(e.target);
+    if (!el) return;
+    pressAt = { x: e.clientX, y: e.clientY };
+    pressTimer = setTimeout(() => { pressTimer = 0; enterSelect(el); swallowClick = selecting; }, 500);
+  });
+  list.addEventListener('pointermove', (e) => { if (pressTimer && pressAt && Math.hypot(e.clientX - pressAt.x, e.clientY - pressAt.y) > 10) cancelPress(); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(ev, cancelPress);
+  scroller.addEventListener('scroll', cancelPress, { passive: true });
+  // 有的系统长按会触发 contextmenu（安卓、桌面右键）：同样进入多选，不弹系统菜单
+  list.addEventListener('contextmenu', (e) => {
+    const el = unitAt(e.target);
+    if (!el) return;
+    e.preventDefault();
+    cancelPress();
+    if (!selecting) enterSelect(el);
+  });
+
   // ---- 消息操作 ----
   list.addEventListener('click', async (e) => {
+    if (swallowClick) { swallowClick = false; e.preventDefault(); return; }
+    if (selecting) {
+      e.preventDefault(); // 多选时点击只用来勾选：不展开思考摘要、不打开链接和工具详情
+      const key = unitKey(unitAt(e.target));
+      if (key) { if (!picked.delete(key)) picked.add(key); paintPicks(); }
+      return;
+    }
     if (e.target.closest('a, summary, .thinking, .link, .error')) return;
     const chip = e.target.closest('.chip, button.sticker-msg');
     const host = e.target.closest('[data-id]');
@@ -619,6 +703,7 @@ async function openRoom(convId, { focusId = '' } = {}) {
         // 所在回合里模型每一次被调用时的工具调用记录（名称、参数、结果），以及回合是怎么结束的
         rec.role === 'assistant' ? '\n' + turnLogText(await db.convMessages(convId), rec.id) : '',
       ].filter((x) => x && x.trim()).join('\n')) },
+      !busy && { label: '多选', onClick: () => enterSelect(bubble.closest('[data-unit]')) },
       { label: '删除', danger: true, onClick: async () => {
         if (await confirmBox('删除这条消息？删除后它不会再出现在发给模型的上下文中。', { danger: true, okText: '删除' })) await deleteMessage(rec.id);
       } },
@@ -639,6 +724,7 @@ async function openRoom(convId, { focusId = '' } = {}) {
       if (rec.role === 'assistant' && liveEl) latest = null;
       appendRecord(rec);
       keepFolded(list.querySelector(`[data-id="${rec.id}"]`), folded);
+      if (selecting) paintPicks();
       if (rec.role === 'assistant' && liveEl) liveEl.querySelector('.msg-col').replaceChildren(...assistantParts([], { live: true }));
       if (stick) toBottom();
     }),
@@ -647,7 +733,8 @@ async function openRoom(convId, { focusId = '' } = {}) {
       records.delete(id);
       list.querySelector(`[data-id="${id}"]`)?.remove();
     }),
-    on('messages-reset', (d) => { if (d.convId === convId) reload(); }),
+    on('messages-reset', async (d) => { if (d.convId === convId) { await reload(); if (selecting) paintPicks(); } }),
+    on('turn-start', (d) => { if (d.convId === convId) exitSelect(); }),
     on('conversations-changed', async () => {
       const c = await db.get('conversations', convId);
       if (c) { conv = c; p.setTitle(c.title || '新对话'); }
